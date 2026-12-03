@@ -1,0 +1,84 @@
+version: 1
+id: paddleocr-vl
+name: PaddleOCR-VL
+description: Detects regions and recognizes their text with PaddleOCR-VL, or recognizes the text of existing text lines.
+info: |
+  Layout mode replaces the annotations of the selected pages with regions, text lines, their text, and a reading order.
+  Region mode does the same without recognizing text, for use with another OCR Action.
+  Text line mode, and runs on selected regions or text lines, keep the existing geometry and replace the text of the lines.
+  The text is written to the chosen text index; text at other indices, such as ground truth at index 0, is kept.
+tags:
+  - Layout
+  - OCR
+  - PaddleOCR-VL
+targets:
+  - PAGE
+  - REGION
+  - TEXT_LINE
+
+endpoint:
+  url: https://larex.example.org/paddleocr-vl/dispatch
+  healthUrl: https://larex.example.org/paddleocr-vl/health
+  preflightUrl: https://larex.example.org/paddleocr-vl/preflight
+  timeoutSeconds: 30
+  auth:
+    type: hmac
+    secretRef: paddleocr-vl-v1
+
+access:
+  execute: CURATOR
+
+locking:
+  mode: PAGES
+
+inputs:
+  images:
+    level: required
+    preferredImageType: COLOR
+  xml:
+    level: optional
+    requiredForTargets:
+      - REGION
+      - TEXT_LINE
+
+outputs:
+  xml:
+    enabled: true
+    overwrites:
+      PAGE:
+        - REGIONS
+        - READING_ORDER
+      REGION:
+        - TEXT
+      TEXT_LINE:
+        - TEXT
+  images:
+    enabled: false
+  files:
+    enabled: false
+
+concurrency:
+  maxActiveRuns: 1
+  scope: PROJECT
+
+parameters:
+  mode:
+    type: string
+    default: layout
+    description: What to do for whole pages. Runs on selected regions or text lines always recognize text lines.
+    allowedValues:
+      values:
+        - { value: layout, label: Regions and their text }
+        - { value: regions, label: Regions and text lines without text }
+        - { value: lines, label: Text of existing text lines }
+  layoutThreshold:
+    type: number
+    default: 0.3
+    min: 0
+    max: 1
+    description: Minimum confidence of detected regions in layout mode. Higher values return fewer regions.
+  textIndex:
+    type: integer
+    default: 1
+    min: -1
+    description: Text index the recognized text is written to. Text at other indices is kept. -1 writes text without an index.

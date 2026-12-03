@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: MIT
+import asyncio
+import contextlib
+import logging
+import math
+import multiprocessing
+from multiprocessing.connection import Connection
+from multiprocessing.context import SpawnProcess
+
+from larex_actions import ActionCancelled, ActionContext, ResultSubmissionError
+
+from .config import env
+from .worker import PipelineOptions, Task, WorkerRequest, WorkerResponse, WorkerStatus, worker
+
+logger = logging.getLogger(__name__)
+
+MODES = {'layout', 'regions', 'lines'}
+
+
+def _task(action_input) -> Task:
+    target = action_input.target_selection.type if action_input.target_selection else 'PAGE'
+    if target != 'PAGE':
+        return 'lines'
+    mode = action_input.parameters.get('mode', 'layout')
+    if mode not in MODES:
+        raise ValueError(f'Unknown mode {mode!r}')
+    return mode
+
+
+def _layout_threshold(action_input) -> float:
+    value = action_input.parameters.get('layoutThreshold', 0.3)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+        raise ValueError(f'layoutThreshold must be a number between 0 and 1, got {value!r}')
+    return float(value)
+
+
+def _text_index(action_input) -> int:
+    value = action_input.parameters.get('textIndex', 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < -1:
+        raise ValueError(f'textIndex must be an integer of at least -1, got {value!r}')
+    return value
+
+
+def _selected_ids(action_input, page_id: str) -> tuple[str, ...]:
+    selection = action_input.target_selection
+    if selection is None or selection.type == 'PAGE':
+        return ()
+    ids: list[str] = []
+    for target_page in selection.pages:
+        if target_page.page_id == page_id:
+            ids.extend(target_page.region_ids if selection.type == 'REGION' else target_page.text_line_ids)
+    if not ids:
+        raise ValueError(f'The {selection.type} selection for this page is empty')
+    return tuple(ids)
+
+
+async def _request(
+    ctx: ActionContext, action_input, page, task: Task, layout_threshold: float, text_index: int
+) -> WorkerRequest:
+    if not page.images:
+        raise ValueError('The page has no image')
+    image = page.images[0]
+    xml = None
+    if task == 'lines':
+        if not page.xml:
+            raise ValueError('Text recognition needs PAGE XML with text lines')
+        xml = await ctx.download_bytes(page.xml[0])
+    selection = action_input.target_selection
+    return WorkerRequest(
+        task=task,
+        image=await ctx.download_bytes(image),
+        file_name=image.file_name,
+        xml=xml,
+        scope=selection.type if selection else 'PAGE',
+        ids=_selected_ids(action_input, page.id),
+        layout_threshold=layout_threshold,
+        text_index=text_index,
+    )
+
+
+def _calculate_progress(page: int, total: int) -> int:
+    return page * 100 // total
+
+
+def _start_worker(*args: object) -> tuple[SpawnProcess, Connection]:
+    """
+    Spawn a new worker process.
+    Args:
+        *args: Extra arguments passed to the worker after its pipe connection.
+    Returns:
+        The worker process and the parent end of the pipe used to talk to it.
+    """
+    context = multiprocessing.get_context('spawn')
+    connection, child_connection = context.Pipe()
+    process = context.Process(target=worker, args=(child_connection, *args))
+
+    process.start()
+    child_connection.close()
+    return process, connection
+
+
+async def _stop_worker(process: SpawnProcess, connection: Connection, graceful: bool = True) -> None:
+    """
+    Stop the worker and close the pipe.
+    Args:
+        process: The worker process to stop.
+        connection: The pipe connection to the worker. It is closed afterwards.
+        graceful: If True, ask the worker to exit and give it a grace period first. Use False for a
+                  worker that is busy or stuck, because it would never read the stop signal.
+    """
+    if graceful and process.is_alive():
+        with contextlib.suppress(EOFError, OSError):
+            connection.send(None)
+        await asyncio.to_thread(process.join, 10)
+
+    if process.is_alive():
+        logger.warning('Terminating worker process')
+        process.terminate()
+        await asyncio.to_thread(process.join, 5)
+        if process.is_alive():
+            logger.warning('Worker ignored SIGTERM; killing process')
+            process.kill()
+
+    await asyncio.to_thread(process.join)
+    connection.close()
+
+
+async def _check_cancelled(ctx: ActionContext) -> None:
+    """
+    Check if the action was cancelled from LAREX.
+    Args:
+        ctx: The ActionContext provided by the SDK.
+    Raises:
+        ActionCancelled: If the action was cancelled.
+    """
+    try:
+        await ctx.check_cancelled()
+    except ActionCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f'ctx.check_cancelled() raised an error: {exc}')
+
+
+async def _receive(
+    ctx: ActionContext, process: SpawnProcess, connection: Connection, timeout: int | None
+) -> WorkerResponse | WorkerStatus:
+    """
+    Wait for the next message from the worker.
+    Args:
+        ctx: The ActionContext provided by the SDK.
+        process: The worker process to monitor.
+        connection: The pipe connection used to receive the worker's message.
+        timeout: Maximum time to wait in seconds, or None to wait indefinitely.
+    Raises:
+        TimeoutError: If the timeout is reached.
+        RuntimeError: If the worker exits unexpectedly before sending a message.
+    Returns:
+        The received message.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout if timeout is not None else math.inf
+    next_cancel_check = 0.0
+
+    while True:
+        if loop.time() >= next_cancel_check:
+            await _check_cancelled(ctx)
+            next_cancel_check = loop.time() + 1.0
+
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError(f'Worker timed out after {timeout} seconds')
+
+        if connection.poll(min(0.1, remaining)):
+            with contextlib.suppress(EOFError):
+                return await asyncio.to_thread(connection.recv)
+        elif process.is_alive() or connection.poll(0):
+            continue
+
+        await asyncio.to_thread(process.join, 1)
+        raise RuntimeError(f'Worker exited unexpectedly with code {process.exitcode}')
+
+
+async def _wait_until_loaded(ctx: ActionContext, process: SpawnProcess, connection: Connection) -> None:
+    """
+    Wait for the worker to report that it finished loading. The first message of a worker must be
+    a WorkerStatus: 'loaded' on success, 'error' if loading failed.
+    Args:
+        ctx: The ActionContext provided by the SDK.
+        process: The freshly started worker process.
+        connection: The pipe connection to the worker.
+    Raises:
+        RuntimeError: If loading failed, timed out, or the worker died while loading.
+    """
+    await ctx.heartbeat(status_message='Loading worker', raise_on_cancel=True)
+
+    try:
+        status = await _receive(ctx, process, connection, env.ACTION_LOADING_TIMEOUT)
+    except TimeoutError:
+        raise RuntimeError(f'Worker did not finish loading within {env.ACTION_LOADING_TIMEOUT} seconds') from None
+    except RuntimeError as exc:
+        raise RuntimeError(f'{exc} while loading') from None
+
+    if isinstance(status, WorkerStatus):
+        if status.type == 'loaded':
+            logger.info('Worker loaded')
+            return
+        if status.type == 'error':
+            raise RuntimeError(f'Worker failed to load: {status.message}')
+    raise RuntimeError(f'Worker sent an unexpected message while loading: {type(status).__name__}')
+
+
+async def _run(ctx: ActionContext) -> None:
+    action_input = await ctx.pull_input()
+    if not action_input.pages:
+        await ctx.fail('Action input is empty')
+        return
+
+    await ctx.heartbeat(status_message='Initialize action', raise_on_cancel=True)
+
+    total = len(action_input.pages)
+    logger.info(f'Starting worker for {total} pages(s)')
+
+    try:
+        task = _task(action_input)
+        layout_threshold = _layout_threshold(action_input)
+        text_index = _text_index(action_input)
+    except ValueError as exc:
+        await ctx.fail(str(exc))
+        return
+
+    args = (
+        PipelineOptions(
+            version=env.PADDLEOCR_VL_VERSION,
+            device=env.PADDLEOCR_DEVICE,
+            backend=env.PADDLEOCR_VL_BACKEND,
+            server_url=env.PADDLEOCR_VL_SERVER_URL,
+            line_detection_model=env.PADDLEOCR_LINE_DETECTION_MODEL,
+        ),
+    )
+    process, connection = _start_worker(*args)
+
+    succeeded = 0
+    restart_needed = False
+    try:
+        await _wait_until_loaded(ctx, process, connection)
+        for i, page in enumerate(action_input.pages, start=1):
+            prefix = f'[{i}/{total}]'
+
+            if restart_needed:
+                logger.info(f'{prefix} Restarting worker after timeout')
+                process, connection = _start_worker(*args)
+                restart_needed = False
+                await _wait_until_loaded(ctx, process, connection)
+
+            await ctx.heartbeat(
+                progress_percent=_calculate_progress(i - 1, total),
+                status_message=f'{page.name} ({i}/{total})',
+                raise_on_cancel=True,
+            )
+
+            logger.debug(f'{prefix} Processing page {page.name}')
+            results = ctx.result_builder()
+
+            try:
+                connection.send(await _request(ctx, action_input, page, task, layout_threshold, text_index))
+
+                result = await _receive(ctx, process, connection, env.ACTION_PROCESSING_TIMEOUT)
+                if isinstance(result, WorkerResponse):
+                    if result.xml is None:
+                        message = f'{prefix} Nothing detected on {page.name}; its annotations are unchanged'
+                    else:
+                        results.add_xml_bytes(
+                            page_id=page.id,
+                            content=result.xml,
+                            file_name=f'{page.name or "page"}.xml',
+                        )
+                        message = f'{prefix} Action finished for {page.name}'
+                    status = 'SUCCEEDED'
+                    logger.debug(message)
+                    succeeded += 1
+                elif isinstance(result, WorkerStatus) and result.type == 'error':
+                    message = f'{prefix} Action failed for {page.name}: {result.message}'
+                    status = 'FAILED'
+                    logger.error(message)
+                else:
+                    raise RuntimeError(f'Worker returned an unknown result type: {type(result).__name__}')
+
+            except (asyncio.CancelledError, ActionCancelled):
+                raise
+
+            except TimeoutError:
+                timeout = env.ACTION_PROCESSING_TIMEOUT
+                logger.error(f'{prefix} Worker timed out after {timeout} seconds while processing {page.name}')
+                if env.ACTION_TIMEOUT_MODE != 'fail_page':
+                    raise
+                message = f'{prefix} Action timed out for {page.name} after {env.ACTION_PROCESSING_TIMEOUT} seconds'
+                status = 'FAILED'
+                await _stop_worker(process, connection, graceful=False)
+                restart_needed = True
+
+            except Exception as exc:
+                message = f'{prefix} Action failed for {page.name}: {type(exc).__name__} {exc}'
+                status = 'FAILED'
+                logger.exception(message)
+
+            try:
+                await ctx.submit_page_results(page.id, results, message, page_status=status, reason=message)
+                await ctx.heartbeat(progress_percent=_calculate_progress(i, total), raise_on_cancel=True)
+            except ResultSubmissionError as exc:
+                if exc.response.status_code == 403 and 'cancelled' in str(exc).lower():
+                    raise ActionCancelled('Run was cancelled') from exc
+                raise
+
+        if not restart_needed:
+            await _stop_worker(process, connection)
+            if process.exitcode != 0:
+                message = f'Worker exited with code {process.exitcode}'
+                logger.error(message)
+                await ctx.fail(message)
+                return
+
+        message = f'Successfully processed {succeeded}/{total} element(s)'
+        logger.info(message)
+        await ctx.complete(message=message)
+
+    except (asyncio.CancelledError, ActionCancelled):
+        logger.info('Action cancelled')
+        raise
+
+    except RuntimeError as exc:
+        logger.error(str(exc))
+        await ctx.fail(str(exc))
+
+    except Exception:
+        logger.exception('Unexpected action failure')
+        await ctx.fail('Action failed')
+
+    finally:
+        await _stop_worker(process, connection, graceful=False)
+
+
+async def runner(ctx: ActionContext) -> None:
+    async with env.RUN_SEMAPHORE:
+        await _run(ctx)

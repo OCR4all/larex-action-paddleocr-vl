@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+from .config import env
+from .worker import PipelineOptions, load_models
+
+
+def main() -> None:
+    load_models(
+        PipelineOptions(
+            version=env.PADDLEOCR_VL_VERSION,
+            device='cpu',
+            backend=env.PADDLEOCR_VL_BACKEND,
+            server_url=env.PADDLEOCR_VL_SERVER_URL,
+            line_detection_model=env.PADDLEOCR_LINE_DETECTION_MODEL,
+        )
+    )
+    print(f'PaddleOCR-VL {env.PADDLEOCR_VL_VERSION} models are ready.')
+
+
+if __name__ == '__main__':
+    main()

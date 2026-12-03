@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2024-07-15">
+  <Metadata>
+    <Creator>test</Creator>
+    <Created>2026-12-03T00:00:00</Created>
+    <LastChange>2026-12-03T00:00:00</LastChange>
+  </Metadata>
+  <Page imageFilename="page.png" imageWidth="200" imageHeight="100">
+    <TextRegion id="r1" type="paragraph">
+      <Coords points="10,10 190,10 190,60 10,60"/>
+      <TextLine id="r1l1">
+        <Coords points="10,10 190,10 190,30 10,30"/>
+        <Baseline points="10,28 190,28"/>
+        <Word id="r1l1w1">
+          <Coords points="10,10 90,10 90,30 10,30"/>
+          <TextEquiv index="0"><Unicode>truth</Unicode></TextEquiv>
+          <TextEquiv index="1"><Unicode>old</Unicode></TextEquiv>
+        </Word>
+        <TextEquiv index="0"><Unicode>truth line</Unicode></TextEquiv>
+        <TextEquiv index="1"><Unicode>old line</Unicode></TextEquiv>
+        <TextStyle fontSize="10"/>
+      </TextLine>
+      <TextLine id="r1l2">
+        <Coords points="10,35 190,35 190,55 10,55"/>
+        <TextEquiv index="1"><Unicode>second</Unicode></TextEquiv>
+      </TextLine>
+      <TextEquiv index="0"><Unicode>truth line</Unicode></TextEquiv>
+      <TextEquiv index="1"><Unicode>old line
+second</Unicode></TextEquiv>
+    </TextRegion>
+    <TextRegion id="r2" type="heading">
+      <Coords points="10,70 190,70 190,95 10,95"/>
+      <TextLine id="r2l1">
+        <Coords points="10,70 190,70 190,95 10,95"/>
+      </TextLine>
+    </TextRegion>
+  </Page>
+</PcGts>

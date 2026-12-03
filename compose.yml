@@ -1,0 +1,32 @@
+services:
+  action:
+    container_name: larex-action-${NAME:?No name defined}
+    image: larex-action-paddleocr-vl:cpu
+    build:
+      context: ./
+      dockerfile: Dockerfile
+      args:
+        FLAVOR: cpu
+    env_file:
+      - .env
+    ports:
+      - "${PORT:?No port defined}:9000"
+    volumes:
+      - ${MODEL_DIR:?No model directory defined}:/models
+    restart: unless-stopped
+
+  models:
+    profiles:
+      - setup
+    image: larex-action-paddleocr-vl:cpu
+    build:
+      context: ./
+      dockerfile: Dockerfile
+      args:
+        FLAVOR: cpu
+    env_file:
+      - .env
+    user: "${MODEL_UID:-10001}:${MODEL_GID:-10001}"
+    command: ["python", "-m", "larex_action.download"]
+    volumes:
+      - ${MODEL_DIR:?No model directory defined}:/models

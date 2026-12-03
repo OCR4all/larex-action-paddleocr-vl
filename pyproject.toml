@@ -1,0 +1,92 @@
+[build-system]
+requires = ["uv_build>=0.12.23,<0.13.0"]
+build-backend = "uv_build"
+
+[project]
+name = "larex-action-paddleocr-vl"
+version = "0.1.0"
+description = "PaddleOCR-VL layout analysis and text recognition Action for LAREX"
+readme = "README.md"
+authors = [
+    { name = "OCR4all", email = "ocr4all@uni-wuerzburg.de" }
+]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "larex-action-sdk[fastapi]>=0.30.0,<0.31",
+    "lxml>=5,<7",
+    "numpy>=1.26",
+    "paddleocr[doc-parser]==3.8.0",
+    "pydantic-settings>=2.16.0",
+    "uvicorn>=0.54.0",
+]
+
+[project.optional-dependencies]
+cpu = ["paddlepaddle==3.3.1"]
+gpu = ["paddlepaddle-gpu==3.3.1 ; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+test = [
+    "pytest>=8,<9",
+    "pytest-asyncio>=1,<2",
+    "pyyaml>=6,<7",
+    "ruff>=0.12,<1",
+]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[tool.uv.sources]
+paddlepaddle = { index = "paddle-cpu", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" }
+paddlepaddle-gpu = { index = "paddle-cu126" }
+
+[[tool.uv.index]]
+name = "paddle-cpu"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cpu/"
+explicit = true
+
+[[tool.uv.index]]
+name = "paddle-cu126"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cu126/"
+explicit = true
+
+[tool.uv.build-backend]
+module-name = "larex_action"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.semantic_release]
+build_command = """
+python -m pip install --disable-pip-version-check \"uv>=0.8,<1\"
+uv lock --upgrade-package \"$PACKAGE_NAME\"
+git add uv.lock
+uv build
+"""
+commit_message = "chore(release): {version}"
+allow_zero_version = true
+major_on_zero = false
+tag_format = "v{version}"
+version_toml = ["pyproject.toml:project.version"]

@@ -1,0 +1,14 @@
+services:
+  action:
+    image: larex-action-paddleocr-vl:gpu
+    build:
+      args:
+        FLAVOR: gpu
+    devices:
+      - nvidia.com/gpu=all
+
+  models:
+    image: larex-action-paddleocr-vl:gpu
+    build:
+      args:
+        FLAVOR: gpu
