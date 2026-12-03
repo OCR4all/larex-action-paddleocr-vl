@@ -73,8 +73,32 @@ def keep_boxes(result, shape_mode):
     return {'boxes': [box for box in result['boxes'] if box['label'] != 'overlap']}
 
 
-def models(boxes, polys, texts):
-    return Models(FakePipeline(texts), FakeLayout(boxes), FakeDetector(polys), keep_boxes)
+class FakeTableCells:
+    def __init__(self, boxes):
+        self.boxes = boxes
+        self.inputs = []
+
+    def __call__(self, crops):
+        self.inputs.append(crops)
+        return [self.boxes for _ in crops]
+
+
+class EveryOtherCellDetector:
+    def __init__(self):
+        self.inputs = []
+
+    def predict(self, crops):
+        self.inputs.append(crops)
+        results = []
+        for index, crop in enumerate(crops):
+            height, width = crop.shape[:2]
+            line = [[2, 2], [width - 3, 2], [width - 3, height - 3], [2, height - 3]]
+            results.append({'dt_polys': np.asarray([line] if index % 2 == 0 else []).reshape(-1, 4, 2)})
+        return results
+
+
+def models(boxes, polys, texts, table_cells=()):
+    return Models(FakePipeline(texts), FakeLayout(boxes), FakeDetector(polys), keep_boxes, FakeTableCells(table_cells))
 
 
 def layout_box(label, coordinate):
@@ -184,3 +208,46 @@ def test_regions_mode_skips_recognition():
     assert find(tree, '//pc:TextLine/pc:Baseline/@points')
     assert not find(tree, '//pc:TextEquiv')
     assert page_models.pipeline.calls == []
+
+
+def test_tables_get_cells_grid_lines_and_text():
+    table_cells = [
+        {'coordinate': [0, 0, 160, 20], 'score': 0.9},
+        {'coordinate': [0, 20, 80, 60], 'score': 0.9},
+        {'coordinate': [80, 20, 160, 60], 'score': 0.9},
+    ]
+    page_models = Models(
+        FakePipeline([[{'block_content': 'Register'}], [{'block_content': 'Name'}], [{'block_content': 'Müller'}]]),
+        FakeLayout([layout_box('text', [10, 5, 190, 15]), layout_box('table', [20, 20, 180, 80])]),
+        EveryOtherCellDetector(),
+        keep_boxes,
+        FakeTableCells(table_cells),
+    )
+    tree = valid_tree(analyse_layout(page_models, image(), 'page.png', 0.3, 1, 'creator'))
+    table = find(tree, '//pc:TableRegion')[0]
+    assert (table.get('rows'), table.get('columns')) == ('2', '2')
+    assert find(table, 'pc:Coords/@points') == ['20,20 100,20 180,20 180,40 180,80 100,80 20,80 20,40']
+    assert find(table, 'pc:Grid/pc:GridPoints/@points') == [
+        '20,20 100,20 180,20',
+        '20,40 100,40 180,40',
+        '20,80 100,80 180,80',
+    ]
+    roles = find(table, 'pc:TextRegion/pc:Roles/pc:TableCellRole')
+    assert [(role.get('rowIndex'), role.get('columnIndex'), role.get('colSpan')) for role in roles] == [
+        ('0', '0', '2'),
+        ('1', '0', '1'),
+        ('1', '1', '1'),
+    ]
+    assert find(table, 'pc:TextRegion/@id') == ['r0002c001', 'r0002c002', 'r0002c003']
+    assert find(table, 'pc:TextRegion/pc:TextLine/@id') == ['r0002c001l001', 'r0002c003l001']
+    assert find(table, 'pc:TextRegion/pc:TextEquiv[@index="1"]/pc:Unicode/text()') == ['Name', 'Müller']
+    group = find(tree, '//pc:ReadingOrder/pc:OrderedGroup/pc:OrderedGroupIndexed')[0]
+    assert (group.get('regionRef'), group.get('index')) == ('r0002', '1')
+    assert find(group, 'pc:RegionRefIndexed/@regionRef') == ['r0002c001', 'r0002c002', 'r0002c003']
+
+
+def test_table_without_cells_stays_empty():
+    page_models = models([layout_box('table', [20, 20, 180, 80])], [], [])
+    tree = valid_tree(analyse_layout(page_models, image(), 'page.png', 0.3, 1, 'creator'))
+    assert not find(tree, '//pc:TableRegion/*[not(self::pc:Coords)]')
+    assert find(tree, '//pc:ReadingOrder//pc:RegionRefIndexed/@regionRef') == ['r0001']

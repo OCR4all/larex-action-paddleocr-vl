@@ -20,6 +20,13 @@ Layout mode runs three models:
 
 Recognized text is written to the `TextEquiv` with the index set by `textIndex`. It replaces only the text at that index: text at other indices, such as ground truth at index 0, is kept, and words and glyphs lose only their text at that index. The text of the enclosing region at that index is rebuilt from its lines. Each line may generate at most 256 tokens, which stops runaway repetitions early.
 
+Tables get their structure from two more models, loaded only for pages with a table:
+
+1. PP-LCNet tells ruled from unruled tables.
+2. The matching RT-DETR table cell detector finds the cells.
+
+Rows, columns and spans follow from the cell edges, and positions no cell covers get empty cells. Each cell becomes a `TextRegion` with a `TableCellRole`, and the table gets a `Grid`, `rows` and `columns`, so the LAREX table editor works on it directly. Text lines are detected in every cell and recognized like any other line; cells without detected lines stay empty. In the reading order, the table's cells follow row by row.
+
 Regions are mapped from the PaddleOCR layout labels:
 
 | PaddleOCR label | PAGE region |
@@ -32,13 +39,13 @@ Regions are mapped from the PaddleOCR layout labels:
 | `number` | `TextRegion` `page-number` |
 | `aside_text` | `TextRegion` `marginalia` |
 | `image`, `header_image`, `footer_image` | `ImageRegion` |
-| `table` | `TableRegion`, without cells or text |
+| `table` | `TableRegion` with cells, grid, text lines and text |
 | `chart` | `ChartRegion` |
 | `display_formula`, `inline_formula` | `MathsRegion`, without text |
 | `seal` | `GraphicRegion` `stamp` |
 | anything else | `TextRegion` `other` |
 
-Each region keeps its PaddleOCR label in the `custom` attribute, e.g. `structure {type:reference_content;}`. Headers, footers, footnotes, marginalia, images, tables and charts are left out of the reading order, as PaddleOCR orders them.
+Each region keeps its PaddleOCR label in the `custom` attribute, e.g. `structure {type:reference_content;}`. Headers, footers, footnotes, marginalia, images and charts are left out of the reading order, as PaddleOCR orders them.
 
 ## Setup
 

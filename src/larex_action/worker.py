@@ -13,6 +13,12 @@ logger.setLevel(logging.DEBUG if env.ACTION_DEBUG else logging.INFO)
 
 Task = Literal['layout', 'regions', 'lines']
 
+TABLE_CELL_THRESHOLD = 0.3
+TABLE_CELL_MODELS = {
+    'wired_table': 'RT-DETR-L_wired_table_cell_det',
+    'wireless_table': 'RT-DETR-L_wireless_table_cell_det',
+}
+
 
 @dataclass(frozen=True)
 class PipelineOptions:
@@ -78,6 +84,34 @@ def load_pipeline(options: PipelineOptions):
     return PaddleOCRVL(**kwargs)
 
 
+class TableCells:
+    def __init__(self, device: str | None):
+        self.device = device
+        self.models = None
+
+    def load(self):
+        if self.models is None:
+            from paddleocr import TableCellsDetection, TableClassification
+
+            kwargs = {'device': self.device} if self.device else {}
+            detectors = {
+                kind: TableCellsDetection(model_name=model, **kwargs) for kind, model in TABLE_CELL_MODELS.items()
+            }
+            self.models = TableClassification(**kwargs), detectors
+        return self.models
+
+    def __call__(self, crops):
+        from .engine import as_dict
+
+        classifier, detectors = self.load()
+        results = []
+        for crop in crops:
+            kind = as_dict(classifier.predict([crop])[0])['label_names'][0]
+            detection = detectors[kind].predict([crop], threshold=TABLE_CELL_THRESHOLD)[0]
+            results.append(list(as_dict(detection).get('boxes') or []))
+        return results
+
+
 def load_models(options: PipelineOptions):
     from paddleocr import TextDetection
     from paddlex.inference.pipelines.paddleocr_vl.utils import filter_overlap_boxes
@@ -93,6 +127,7 @@ def load_models(options: PipelineOptions):
         layout=pipeline.paddlex_pipeline.layout_det_model,
         detector=TextDetection(**detector_kwargs),
         filter_overlaps=filter_overlap_boxes,
+        table_cells=TableCells(options.device),
     )
 
 

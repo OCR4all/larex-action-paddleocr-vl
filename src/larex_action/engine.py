@@ -8,6 +8,7 @@ import numpy as np
 
 from .page_xml import (
     LayoutRegion,
+    Line,
     PageImage,
     Point,
     Scope,
@@ -26,8 +27,10 @@ from .page_xml import (
     set_line_text,
     update_region_text,
 )
+from .table import CellBox, table_structure
 
 LINE_MAX_NEW_TOKENS = 256
+TABLE_LABEL = 'table'
 
 
 class Pipeline(Protocol):
@@ -40,6 +43,7 @@ class Detector(Protocol):
 
 LayoutModel = Callable[..., Iterable[Any]]
 OverlapFilter = Callable[[dict[str, Any], str], dict[str, Any]]
+TableCellDetector = Callable[[list[np.ndarray]], list[list[Mapping[str, Any]]]]
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,7 @@ class Models:
     layout: LayoutModel
     detector: Detector
     filter_overlaps: OverlapFilter
+    table_cells: TableCellDetector
 
 
 @dataclass(frozen=True)
@@ -79,39 +84,85 @@ def analyse_layout(
         raise RuntimeError(f'The layout model returned {len(results)} results for one page.')
     boxes = models.filter_overlaps(as_dict(results[0]), 'auto').get('boxes') or []
     regions = with_lines(models.detector, image, layout_regions(boxes, width, height))
+    regions = with_tables(models.table_cells, models.detector, image, regions)
     xml = layout_page_xml(regions, PageImage(file_name, width, height), creator)
     if xml is None:
         return None
-    if not recognize or not any(region.lines for region in regions):
+    if not recognize or not any(region.lines or any(cell.lines for cell in region.cells) for region in regions):
         return xml
     return recognize_lines(models.pipeline, image, xml, 'PAGE', (), text_index)
 
 
 def with_lines(detector: Detector, image: np.ndarray, regions: Sequence[LayoutRegion]) -> list[LayoutRegion]:
+    text_indices = [index for index, region in enumerate(regions) if region_kind(region.label).text]
+    detected = detect_lines(detector, image, [regions[index].outline for index in text_indices])
+    result = list(regions)
+    for index, lines in zip(text_indices, detected, strict=True):
+        if lines is not None:
+            result[index] = replace(regions[index], lines=tuple(lines) or (regions[index].outline,))
+    return result
+
+
+def with_tables(
+    table_cells: TableCellDetector, detector: Detector, image: np.ndarray, regions: Sequence[LayoutRegion]
+) -> list[LayoutRegion]:
     height, width = image.shape[:2]
-    text_indices = []
+    table_indices = []
     crops = []
     for index, region in enumerate(regions):
-        if not region_kind(region.label).text:
+        if region.label != TABLE_LABEL:
             continue
         crop = polygon_crop(image, region.outline, (1.0, 1.0))
         if crop is not None:
-            text_indices.append(index)
+            table_indices.append(index)
             crops.append(crop)
+    if not crops:
+        return list(regions)
 
-    detected = detector.predict([crop.image for crop in crops]) if crops else []
+    detected = table_cells([crop.image for crop in crops])
     if len(detected) != len(crops):
-        raise RuntimeError(f'The line detector returned {len(detected)} results for {len(crops)} regions.')
+        raise RuntimeError(f'The table cell detector returned {len(detected)} results for {len(crops)} tables.')
 
     result = list(regions)
-    for index, crop, detection in zip(text_indices, crops, detected, strict=True):
+    for index, crop, boxes in zip(table_indices, crops, detected, strict=True):
+        structure = table_structure([cell_box(box, crop) for box in boxes], width, height)
+        if structure is not None:
+            result[index] = replace(
+                regions[index], outline=structure.outline, cells=structure.cells, grid=structure.grid
+            )
+
+    tables = [index for index in table_indices if result[index].cells]
+    outlines = [cell.outline for index in tables for cell in result[index].cells]
+    detected_lines = iter(detect_lines(detector, image, outlines))
+    for index in tables:
+        cells = tuple(replace(cell, lines=tuple(next(detected_lines) or ())) for cell in result[index].cells)
+        result[index] = replace(result[index], cells=cells)
+    return result
+
+
+def cell_box(box: Mapping[str, Any], crop: Crop) -> CellBox:
+    left, top, right, bottom = (float(value) for value in box['coordinate'])
+    return CellBox(left + crop.left, top + crop.top, right + crop.left, bottom + crop.top, float(box.get('score', 1.0)))
+
+
+def detect_lines(detector: Detector, image: np.ndarray, outlines: Sequence[Sequence[Point]]) -> list[list[Line] | None]:
+    height, width = image.shape[:2]
+    crops = [polygon_crop(image, outline, (1.0, 1.0)) for outline in outlines]
+    valid = [index for index, crop in enumerate(crops) if crop is not None]
+    detected = detector.predict([crops[index].image for index in valid]) if valid else []
+    if len(detected) != len(valid):
+        raise RuntimeError(f'The line detector returned {len(detected)} results for {len(valid)} regions.')
+
+    result: list[list[Line] | None] = [None] * len(outlines)
+    for index, detection in zip(valid, detected, strict=True):
+        crop = crops[index]
         lines = []
         for polygon in as_dict(detection).get('dt_polys', []):
             points = np.asarray(polygon, dtype=float).reshape(-1, 2) + (crop.left, crop.top)
             outline = clean_outline(points, width, height)
             if outline is not None:
                 lines.append(outline)
-        result[index] = replace(regions[index], lines=tuple(order_lines(lines)) or (regions[index].outline,))
+        result[index] = order_lines(lines)
     return result
 
 

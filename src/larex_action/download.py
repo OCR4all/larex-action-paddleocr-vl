@@ -4,7 +4,7 @@ from .worker import PipelineOptions, load_models
 
 
 def main() -> None:
-    load_models(
+    models = load_models(
         PipelineOptions(
             version=env.PADDLEOCR_VL_VERSION,
             device='cpu',
@@ -13,6 +13,7 @@ def main() -> None:
             line_detection_model=env.PADDLEOCR_LINE_DETECTION_MODEL,
         )
     )
+    models.table_cells.load()
     print(f'PaddleOCR-VL {env.PADDLEOCR_VL_VERSION} models are ready.')
 
 

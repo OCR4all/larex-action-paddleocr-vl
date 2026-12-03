@@ -38,6 +38,8 @@ UNINDEXED = -1
 
 Scope = Literal['PAGE', 'REGION', 'TEXT_LINE']
 Point = tuple[int, int]
+Line = tuple[Point, ...]
+Grid = tuple[tuple[Point, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -55,11 +57,23 @@ class PageImage:
 
 
 @dataclass(frozen=True)
+class TableCell:
+    row: int
+    column: int
+    row_span: int
+    column_span: int
+    outline: tuple[Point, ...]
+    lines: tuple[Line, ...] = ()
+
+
+@dataclass(frozen=True)
 class LayoutRegion:
     label: str
     outline: tuple[Point, ...]
     ordered: bool
-    lines: tuple[tuple[Point, ...], ...] = ()
+    lines: tuple[Line, ...] = ()
+    cells: tuple[TableCell, ...] = ()
+    grid: Grid = ()
 
 
 PARAGRAPH = RegionKind('TextRegion', 'paragraph')
@@ -99,7 +113,6 @@ SKIP_ORDER_LABELS = {
     'vision_footnote',
     'image',
     'chart',
-    'table',
     'header',
     'header_image',
     'footer',
@@ -113,12 +126,21 @@ def layout_page_xml(regions: Sequence[LayoutRegion], image: PageImage, creator: 
     if not regions:
         return None
     root, page = new_document(image, creator)
-    ordered_ids = [f'r{index:04d}' for index, region in enumerate(regions, start=1) if region.ordered]
-    if ordered_ids:
+    ordered = [(f'r{index:04d}', region) for index, region in enumerate(regions, start=1) if region.ordered]
+    if ordered:
         reading_order = etree.SubElement(page, tag('ReadingOrder'))
         group = etree.SubElement(reading_order, tag('OrderedGroup'), id='reading_order', caption='Reading order')
-        for index, region_id in enumerate(ordered_ids):
-            etree.SubElement(group, tag('RegionRefIndexed'), index=str(index), regionRef=region_id)
+        for index, (region_id, region) in enumerate(ordered):
+            if not region.cells:
+                etree.SubElement(group, tag('RegionRefIndexed'), index=str(index), regionRef=region_id)
+                continue
+            cells = etree.SubElement(
+                group, tag('OrderedGroupIndexed'), id=f'ro_{region_id}', index=str(index), regionRef=region_id
+            )
+            for cell_index in range(len(region.cells)):
+                etree.SubElement(
+                    cells, tag('RegionRefIndexed'), index=str(cell_index), regionRef=cell_id(region_id, cell_index)
+                )
     for index, region in enumerate(regions, start=1):
         region_id = f'r{index:04d}'
         kind = region_kind(region.label)
@@ -127,12 +149,44 @@ def layout_page_xml(regions: Sequence[LayoutRegion], image: PageImage, creator: 
             element.set('type', kind.type)
         if LABEL_PATTERN.fullmatch(region.label):
             element.set('custom', f'structure {{type:{region.label};}}')
+        if region.grid:
+            element.set('rows', str(len(region.grid) - 1))
+            element.set('columns', str(len(region.grid[0]) - 1))
         etree.SubElement(element, tag('Coords'), points=format_points(region.outline))
-        for line_index, line in enumerate(region.lines, start=1):
-            text_line = etree.SubElement(element, tag('TextLine'), id=f'{region_id}l{line_index:03d}')
-            etree.SubElement(text_line, tag('Coords'), points=format_points(line))
-            etree.SubElement(text_line, tag('Baseline'), points=format_points(baseline(line)))
+        add_lines(element, region_id, region.lines)
+        for cell_index, cell in enumerate(region.cells):
+            add_cell(element, cell_id(region_id, cell_index), cell)
+        if region.grid:
+            grid = etree.SubElement(element, tag('Grid'))
+            for row, points in enumerate(region.grid):
+                etree.SubElement(grid, tag('GridPoints'), index=str(row), points=format_points(points))
     return serialize(root)
+
+
+def cell_id(region_id: str, index: int) -> str:
+    return f'{region_id}c{index + 1:03d}'
+
+
+def add_cell(table: etree._Element, element_id: str, cell: TableCell) -> None:
+    element = etree.SubElement(table, tag('TextRegion'), id=element_id)
+    etree.SubElement(element, tag('Coords'), points=format_points(cell.outline))
+    roles = etree.SubElement(element, tag('Roles'))
+    etree.SubElement(
+        roles,
+        tag('TableCellRole'),
+        rowIndex=str(cell.row),
+        columnIndex=str(cell.column),
+        rowSpan=str(cell.row_span),
+        colSpan=str(cell.column_span),
+    )
+    add_lines(element, element_id, cell.lines)
+
+
+def add_lines(region: etree._Element, region_id: str, lines: Sequence[Line]) -> None:
+    for line_index, line in enumerate(lines, start=1):
+        text_line = etree.SubElement(region, tag('TextLine'), id=f'{region_id}l{line_index:03d}')
+        etree.SubElement(text_line, tag('Coords'), points=format_points(line))
+        etree.SubElement(text_line, tag('Baseline'), points=format_points(baseline(line)))
 
 
 def region_kind(label: str) -> RegionKind:
