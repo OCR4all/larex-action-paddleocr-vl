@@ -25,6 +25,12 @@ dependencies = [
 [project.optional-dependencies]
 cpu = ["paddlepaddle==3.3.1"]
 gpu = ["paddlepaddle-gpu==3.3.1 ; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+train = [
+    "albumentations>=2,<3",
+    "lmdb>=1.6,<3",
+    "rapidfuzz>=3,<4",
+    "scikit-image>=0.25,<1",
+]
 test = [
     "pytest>=8,<9",
     "pytest-asyncio>=1,<2",
@@ -34,6 +40,7 @@ test = [
 
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
+override-dependencies = ["opencv-python-headless ; sys_platform == 'never'"]
 environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
     "sys_platform == 'linux' and platform_machine == 'aarch64'",

@@ -70,6 +70,7 @@ async def test_page_without_image_fails():
         ({'layoutThreshold': 2}, 'between 0 and 1'),
         ({'textIndex': 1.5}, 'textIndex'),
         ({'textIndex': -2}, 'textIndex'),
+        ({'recognitionModel': 'tesseract'}, 'Unknown model'),
     ],
 )
 async def test_invalid_parameters_fail_the_run(parameters, message):

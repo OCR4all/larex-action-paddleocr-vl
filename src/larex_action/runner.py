@@ -10,11 +10,13 @@ from multiprocessing.context import SpawnProcess
 from larex_actions import ActionCancelled, ActionContext, ResultSubmissionError
 
 from .config import env
+from .models import VL_MODEL, RecognitionModel, resolve_recognition_model
 from .worker import PipelineOptions, Task, WorkerRequest, WorkerResponse, WorkerStatus, worker
 
 logger = logging.getLogger(__name__)
 
 MODES = {'layout', 'regions', 'lines'}
+GPU_WAIT_HEARTBEAT_SECONDS = 30
 
 
 def _task(action_input) -> Task:
@@ -39,6 +41,10 @@ def _text_index(action_input) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < -1:
         raise ValueError(f'textIndex must be an integer of at least -1, got {value!r}')
     return value
+
+
+def _recognition_model(action_input) -> RecognitionModel:
+    return resolve_recognition_model(action_input.parameters.get('recognitionModel') or VL_MODEL)
 
 
 def _selected_ids(action_input, page_id: str) -> tuple[str, ...]:
@@ -224,6 +230,7 @@ async def _run(ctx: ActionContext) -> None:
         task = _task(action_input)
         layout_threshold = _layout_threshold(action_input)
         text_index = _text_index(action_input)
+        recognition_model = _recognition_model(action_input)
     except ValueError as exc:
         await ctx.fail(str(exc))
         return
@@ -235,6 +242,9 @@ async def _run(ctx: ActionContext) -> None:
             backend=env.PADDLEOCR_VL_BACKEND,
             server_url=env.PADDLEOCR_VL_SERVER_URL,
             line_detection_model=env.PADDLEOCR_LINE_DETECTION_MODEL,
+            task=task,
+            recognition_model=recognition_model,
+            recognition_batch_size=env.PADDLEOCR_RECOGNITION_BATCH_SIZE,
         ),
     )
     process, connection = _start_worker(*args)
@@ -339,6 +349,21 @@ async def _run(ctx: ActionContext) -> None:
         await _stop_worker(process, connection, graceful=False)
 
 
+@contextlib.asynccontextmanager
+async def gpu_slot(ctx: ActionContext):
+    semaphore = env.RUN_SEMAPHORE
+    while True:
+        try:
+            await asyncio.wait_for(semaphore.acquire(), timeout=GPU_WAIT_HEARTBEAT_SECONDS)
+            break
+        except TimeoutError:
+            await ctx.heartbeat(status_message='Waiting for another run to finish', raise_on_cancel=True)
+    try:
+        yield
+    finally:
+        semaphore.release()
+
+
 async def runner(ctx: ActionContext) -> None:
-    async with env.RUN_SEMAPHORE:
+    async with gpu_slot(ctx):
         await _run(ctx)

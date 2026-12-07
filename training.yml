@@ -1,0 +1,78 @@
+version: 1
+id: paddleocr-vl-training
+name: PaddleOCR-VL Training
+description: Fine-tunes a PP-OCRv6 text recognition model on the text lines of a dataset.
+info: |
+  Trains on the text lines of every dataset item, cut out exactly as the PaddleOCR-VL Action cuts them for recognition.
+  The text at the chosen text index is the ground truth; lines without text there are skipped.
+  Items in the VAL split measure accuracy during training. Without them, about one in ten training lines is held out.
+  Characters missing from the base model are added. The trained model appears as a recognition model in the PaddleOCR-VL Action.
+kind: TRAINING
+tags:
+  - OCR
+  - PaddleOCR
+  - Training
+targets:
+  - PAGE
+
+endpoint:
+  url: https://larex.example.org/paddleocr-vl/training/dispatch
+  healthUrl: https://larex.example.org/paddleocr-vl/training/health
+  preflightUrl: https://larex.example.org/paddleocr-vl/training/preflight
+  parameterValuesUrl: https://larex.example.org/paddleocr-vl/training/parameter-values
+  timeoutSeconds: 30
+  auth:
+    type: hmac
+    secretRef: paddleocr-vl-v1
+
+access:
+  execute: CURATOR
+
+locking:
+  mode: NONE
+
+inputs:
+  images:
+    level: required
+    preferredImageType: COLOR
+  xml:
+    level: required
+
+training:
+  splits:
+    TRAIN: required
+    VAL: optional
+    TEST: none
+
+concurrency:
+  maxActiveRuns: 1
+  scope: WORKSPACE
+
+parameters:
+  modelName:
+    type: string
+    required: true
+    description: Name of the new model, 1 to 64 letters, digits, dots, hyphens or underscores. It must not exist yet.
+  baseModel:
+    type: string
+    default: PP-OCRv6_small_rec
+    description: Model to fine-tune, an official PP-OCRv6 model or a model trained before.
+    allowedValues:
+      provider: trainableModels
+  textIndex:
+    type: integer
+    default: 0
+    min: -1
+    description: Text index of the ground truth. -1 uses text without an index.
+  epochs:
+    type: integer
+    default: 50
+    min: 1
+    max: 1000
+    description: Passes over the training lines.
+  learningRate:
+    type: number
+    default: 0.0002
+    min: 0.000001
+    max: 0.01
+    description: Peak learning rate. Lower values change the base model less.

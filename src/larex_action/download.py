@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 from .config import env
-from .worker import PipelineOptions, load_models
+from .models import official_models
+from .worker import PipelineOptions, PpocrRecognizer, load_models
 
 
 def main() -> None:
@@ -14,7 +15,9 @@ def main() -> None:
         )
     )
     models.table_cells.load()
-    print(f'PaddleOCR-VL {env.PADDLEOCR_VL_VERSION} models are ready.')
+    for model in official_models():
+        PpocrRecognizer(model, 'cpu', 1)
+    print(f'PaddleOCR-VL {env.PADDLEOCR_VL_VERSION} and PP-OCRv6 recognition models are ready.')
 
 
 if __name__ == '__main__':

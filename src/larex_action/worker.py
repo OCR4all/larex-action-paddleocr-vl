@@ -6,6 +6,7 @@ from multiprocessing.connection import Connection
 from typing import Literal
 
 from .config import PipelineVersion, VlBackend, env
+from .models import RecognitionModel, vl_model
 from .page_xml import Scope
 
 logger = logging.getLogger(__name__)
@@ -13,6 +14,7 @@ logger.setLevel(logging.DEBUG if env.ACTION_DEBUG else logging.INFO)
 
 Task = Literal['layout', 'regions', 'lines']
 
+LINE_MAX_NEW_TOKENS = 256
 TABLE_CELL_THRESHOLD = 0.3
 TABLE_CELL_MODELS = {
     'wired_table': 'RT-DETR-L_wired_table_cell_det',
@@ -27,6 +29,24 @@ class PipelineOptions:
     backend: VlBackend
     server_url: str | None
     line_detection_model: str
+    task: Task = 'layout'
+    recognition_model: RecognitionModel = vl_model()
+    recognition_batch_size: int = 16
+
+    @property
+    def creator(self) -> str:
+        parts = [f'PaddleOCR-VL {self.version.removeprefix("v")}'] if self.uses_layout or self.uses_vl else []
+        if self.task != 'regions' and self.recognition_model.kind == 'ppocr':
+            parts.append(self.recognition_model.label)
+        return f'{" + ".join(parts)} (paddleocr {version("paddleocr")})'
+
+    @property
+    def uses_layout(self) -> bool:
+        return self.task in ('layout', 'regions')
+
+    @property
+    def uses_vl(self) -> bool:
+        return self.task != 'regions' and self.recognition_model.kind == 'vl'
 
 
 @dataclass
@@ -84,6 +104,43 @@ def load_pipeline(options: PipelineOptions):
     return PaddleOCRVL(**kwargs)
 
 
+class VlRecognizer:
+    def __init__(self, pipeline):
+        self.pipeline = pipeline
+
+    def __call__(self, crops):
+        from .engine import result_text
+
+        results = self.pipeline.predict(
+            crops,
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_layout_detection=False,
+            prompt_label='ocr',
+            max_new_tokens=LINE_MAX_NEW_TOKENS,
+        )
+        return [result_text(result) for result in results]
+
+
+class PpocrRecognizer:
+    def __init__(self, model: RecognitionModel, device: str | None, batch_size: int):
+        from paddleocr import TextRecognition
+
+        kwargs = {'model_name': model.model_name}
+        if model.model_dir is not None:
+            kwargs['model_dir'] = str(model.model_dir)
+        if device:
+            kwargs['device'] = device
+        self.predictor = TextRecognition(**kwargs)
+        self.batch_size = batch_size
+
+    def __call__(self, crops):
+        from .engine import as_dict
+
+        results = self.predictor.predict(crops, batch_size=self.batch_size)
+        return [' '.join(str(as_dict(result).get('rec_text') or '').split()) for result in results]
+
+
 class TableCells:
     def __init__(self, device: str | None):
         self.device = device
@@ -113,17 +170,25 @@ class TableCells:
 
 
 def load_models(options: PipelineOptions):
+    from .engine import Models
+
+    pipeline = load_pipeline(options) if options.uses_layout or options.uses_vl else None
+    recognizer = None
+    if options.uses_vl:
+        recognizer = VlRecognizer(pipeline)
+    elif options.task != 'regions':
+        recognizer = PpocrRecognizer(options.recognition_model, options.device, options.recognition_batch_size)
+    if not options.uses_layout:
+        return Models(recognizer=recognizer)
+
     from paddleocr import TextDetection
     from paddlex.inference.pipelines.paddleocr_vl.utils import filter_overlap_boxes
 
-    from .engine import Models
-
-    pipeline = load_pipeline(options)
     detector_kwargs = {'model_name': options.line_detection_model}
     if options.device:
         detector_kwargs['device'] = options.device
     return Models(
-        pipeline=pipeline,
+        recognizer=recognizer,
         layout=pipeline.paddlex_pipeline.layout_det_model,
         detector=TextDetection(**detector_kwargs),
         filter_overlaps=filter_overlap_boxes,
@@ -148,7 +213,7 @@ def process(models, request: WorkerRequest, creator: str) -> WorkerResponse:
         return WorkerResponse(xml)
     if request.xml is None:
         raise ValueError('Text recognition needs PAGE XML with text lines.')
-    lines = recognize_lines(models.pipeline, image, request.xml, request.scope, request.ids, request.text_index)
+    lines = recognize_lines(models.recognizer, image, request.xml, request.scope, request.ids, request.text_index)
     return WorkerResponse(lines)
 
 
@@ -167,7 +232,7 @@ def worker(connection: Connection, options: PipelineOptions) -> None:
     with connection:
         try:
             models = load_models(options)
-            creator = f'PaddleOCR-VL {options.version.removeprefix("v")} (paddleocr {version("paddleocr")})'
+            creator = options.creator
         except Exception as exc:
             logger.exception('Failed to load worker')
             _send(connection, WorkerStatus('error', f'{type(exc).__name__} {exc}'))

@@ -29,12 +29,7 @@ from .page_xml import (
 )
 from .table import CellBox, table_structure
 
-LINE_MAX_NEW_TOKENS = 256
 TABLE_LABEL = 'table'
-
-
-class Pipeline(Protocol):
-    def predict(self, input: Any, **kwargs: Any) -> list[Any]: ...
 
 
 class Detector(Protocol):
@@ -44,15 +39,16 @@ class Detector(Protocol):
 LayoutModel = Callable[..., Iterable[Any]]
 OverlapFilter = Callable[[dict[str, Any], str], dict[str, Any]]
 TableCellDetector = Callable[[list[np.ndarray]], list[list[Mapping[str, Any]]]]
+LineRecognizer = Callable[[list[np.ndarray]], list[str]]
 
 
 @dataclass(frozen=True)
 class Models:
-    pipeline: Pipeline
-    layout: LayoutModel
-    detector: Detector
-    filter_overlaps: OverlapFilter
-    table_cells: TableCellDetector
+    recognizer: LineRecognizer | None = None
+    layout: LayoutModel | None = None
+    detector: Detector | None = None
+    filter_overlaps: OverlapFilter | None = None
+    table_cells: TableCellDetector | None = None
 
 
 @dataclass(frozen=True)
@@ -90,7 +86,7 @@ def analyse_layout(
         return None
     if not recognize or not any(region.lines or any(cell.lines for cell in region.cells) for region in regions):
         return xml
-    return recognize_lines(models.pipeline, image, xml, 'PAGE', (), text_index)
+    return recognize_lines(models.recognizer, image, xml, 'PAGE', (), text_index)
 
 
 def with_lines(detector: Detector, image: np.ndarray, regions: Sequence[LayoutRegion]) -> list[LayoutRegion]:
@@ -167,7 +163,7 @@ def detect_lines(detector: Detector, image: np.ndarray, outlines: Sequence[Seque
 
 
 def recognize_lines(
-    pipeline: Pipeline,
+    recognizer: LineRecognizer,
     image: np.ndarray,
     xml: bytes,
     scope: Scope,
@@ -179,10 +175,7 @@ def recognize_lines(
     if not lines:
         raise ValueError('The page has no text lines to recognize. Run a line segmentation Action first.')
 
-    height, width = image.shape[:2]
-    source_width, source_height = page_size(root) or (width, height)
-    scale = (width / source_width, height / source_height)
-
+    scale = page_scale(root, image)
     crops = []
     recognized = []
     for line in lines:
@@ -194,23 +187,22 @@ def recognize_lines(
         recognized.append(line)
 
     if crops:
-        results = pipeline.predict(
-            crops,
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_layout_detection=False,
-            prompt_label='ocr',
-            max_new_tokens=LINE_MAX_NEW_TOKENS,
-        )
-        if len(results) != len(crops):
-            raise RuntimeError(f'PaddleOCR-VL returned {len(results)} results for {len(crops)} text lines.')
-        for line, result in zip(recognized, results, strict=True):
-            set_line_text(line, result_text(result), text_index)
+        texts = recognizer(crops)
+        if len(texts) != len(crops):
+            raise RuntimeError(f'The recognizer returned {len(texts)} results for {len(crops)} text lines.')
+        for line, text in zip(recognized, texts, strict=True):
+            set_line_text(line, text, text_index)
 
     regions = {id(region): region for line in lines if (region := parent_text_region(line)) is not None}
     for region in regions.values():
         update_region_text(region, text_index)
     return serialize(root)
+
+
+def page_scale(root: Any, image: np.ndarray) -> tuple[float, float]:
+    height, width = image.shape[:2]
+    source_width, source_height = page_size(root) or (width, height)
+    return width / source_width, height / source_height
 
 
 def crop_polygon(

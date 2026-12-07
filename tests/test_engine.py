@@ -5,13 +5,13 @@ import pytest
 from conftest import NAMESPACES, valid_tree
 
 from larex_action.engine import (
-    LINE_MAX_NEW_TOKENS,
     Models,
     analyse_layout,
     crop_polygon,
     decode_image,
     recognize_lines,
 )
+from larex_action.worker import LINE_MAX_NEW_TOKENS, VlRecognizer
 
 
 class FakeResult:
@@ -98,7 +98,13 @@ class EveryOtherCellDetector:
 
 
 def models(boxes, polys, texts, table_cells=()):
-    return Models(FakePipeline(texts), FakeLayout(boxes), FakeDetector(polys), keep_boxes, FakeTableCells(table_cells))
+    return Models(
+        VlRecognizer(FakePipeline(texts)),
+        FakeLayout(boxes),
+        FakeDetector(polys),
+        keep_boxes,
+        FakeTableCells(table_cells),
+    )
 
 
 def layout_box(label, coordinate):
@@ -130,7 +136,7 @@ def test_layout_detects_lines_per_text_region_and_reads_them():
     assert find(tree, '//pc:TextLine/pc:TextEquiv[@index="0"]/pc:Unicode/text()') == ['Header', 'first', 'second']
     assert find(tree, '//pc:TextRegion[@id="r0002"]/pc:TextEquiv/pc:Unicode/text()') == ['first\nsecond']
     assert not find(tree, '//pc:ImageRegion/pc:TextLine')
-    _, kwargs = page_models.pipeline.calls[0]
+    _, kwargs = page_models.recognizer.pipeline.calls[0]
     assert kwargs['max_new_tokens'] == LINE_MAX_NEW_TOKENS
 
 
@@ -138,7 +144,7 @@ def test_layout_without_text_regions_skips_recognition():
     page_models = models([layout_box('image', [10, 10, 100, 90])], [], [])
     tree = valid_tree(analyse_layout(page_models, image(), 'page.png', 0.3, 1, 'creator'))
     assert find(tree, '//pc:ImageRegion/@id') == ['r0001']
-    assert page_models.pipeline.calls == []
+    assert page_models.recognizer.pipeline.calls == []
     assert page_models.detector.inputs == []
 
 
@@ -154,7 +160,7 @@ def test_recognize_lines_writes_line_and_region_text(lines_xml):
             [],
         ]
     )
-    tree = valid_tree(recognize_lines(pipeline, image(400, 200), lines_xml, 'PAGE', (), 1))
+    tree = valid_tree(recognize_lines(VlRecognizer(pipeline), image(400, 200), lines_xml, 'PAGE', (), 1))
     assert find(tree, '//pc:TextLine/pc:TextEquiv[@index="1"]/pc:Unicode/text()') == ['first line', 'second part']
     assert find(tree, '//pc:TextEquiv[@index="0"]/pc:Unicode/text()') == ['truth', 'truth line', 'truth line']
     assert not find(tree, '//pc:TextLine[@id="r2l1"]/pc:TextEquiv | //pc:TextRegion[@id="r2"]/pc:TextEquiv')
@@ -167,7 +173,7 @@ def test_recognize_lines_writes_line_and_region_text(lines_xml):
 
 def test_recognize_only_selected_lines(lines_xml):
     pipeline = FakePipeline([[{'block_content': 'heading'}]])
-    tree = valid_tree(recognize_lines(pipeline, image(), lines_xml, 'TEXT_LINE', ['r2l1'], 3))
+    tree = valid_tree(recognize_lines(VlRecognizer(pipeline), image(), lines_xml, 'TEXT_LINE', ['r2l1'], 3))
     assert find(tree, '//pc:TextLine[@id="r2l1"]/pc:TextEquiv[@index="3"]/pc:Unicode/text()') == ['heading']
     assert find(tree, '//pc:TextLine[@id="r1l1"]/pc:TextEquiv[@index="1"]/pc:Unicode/text()') == ['old line']
     assert find(tree, '//pc:TextRegion[@id="r2"]/pc:TextEquiv[@index="3"]/pc:Unicode/text()') == ['heading']
@@ -176,12 +182,12 @@ def test_recognize_only_selected_lines(lines_xml):
 def test_recognize_lines_needs_lines():
     xml = b'<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2024-07-15"><Page/></PcGts>'
     with pytest.raises(ValueError, match='line segmentation'):
-        recognize_lines(FakePipeline([]), image(), xml, 'PAGE', (), 1)
+        recognize_lines(VlRecognizer(FakePipeline([])), image(), xml, 'PAGE', (), 1)
 
 
 def test_recognize_lines_rejects_missing_results(lines_xml):
     with pytest.raises(RuntimeError, match='1 results for 3 text lines'):
-        recognize_lines(FakePipeline([[]]), image(), lines_xml, 'PAGE', (), 1)
+        recognize_lines(VlRecognizer(FakePipeline([[]])), image(), lines_xml, 'PAGE', (), 1)
 
 
 def test_crop_masks_outside_the_polygon():
@@ -207,7 +213,7 @@ def test_regions_mode_skips_recognition():
     tree = valid_tree(analyse_layout(page_models, image(), 'page.png', 0.3, 1, 'creator', recognize=False))
     assert find(tree, '//pc:TextLine/pc:Baseline/@points')
     assert not find(tree, '//pc:TextEquiv')
-    assert page_models.pipeline.calls == []
+    assert page_models.recognizer.pipeline.calls == []
 
 
 def test_tables_get_cells_grid_lines_and_text():
@@ -217,7 +223,9 @@ def test_tables_get_cells_grid_lines_and_text():
         {'coordinate': [80, 20, 160, 60], 'score': 0.9},
     ]
     page_models = Models(
-        FakePipeline([[{'block_content': 'Register'}], [{'block_content': 'Name'}], [{'block_content': 'Müller'}]]),
+        VlRecognizer(
+            FakePipeline([[{'block_content': 'Register'}], [{'block_content': 'Name'}], [{'block_content': 'Müller'}]])
+        ),
         FakeLayout([layout_box('text', [10, 5, 190, 15]), layout_box('table', [20, 20, 180, 80])]),
         EveryOtherCellDetector(),
         keep_boxes,

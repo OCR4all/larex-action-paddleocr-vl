@@ -20,6 +20,7 @@ endpoint:
   url: https://larex.example.org/paddleocr-vl/dispatch
   healthUrl: https://larex.example.org/paddleocr-vl/health
   preflightUrl: https://larex.example.org/paddleocr-vl/preflight
+  parameterValuesUrl: https://larex.example.org/paddleocr-vl/parameter-values
   timeoutSeconds: 30
   auth:
     type: hmac
@@ -71,6 +72,12 @@ parameters:
         - { value: layout, label: Regions and their text }
         - { value: regions, label: Regions and text lines without text }
         - { value: lines, label: Text of existing text lines }
+  recognitionModel:
+    type: string
+    default: paddleocr-vl
+    description: Model that recognizes the text lines. PP-OCRv6 models include the official ones and models trained with PaddleOCR-VL Training.
+    allowedValues:
+      provider: recognitionModels
   layoutThreshold:
     type: number
     default: 0.3

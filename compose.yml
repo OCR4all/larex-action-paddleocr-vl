@@ -13,6 +13,7 @@ services:
       - "${PORT:?No port defined}:9000"
     volumes:
       - ${MODEL_DIR:?No model directory defined}:/models
+    shm_size: 2g
     restart: unless-stopped
 
   models:
