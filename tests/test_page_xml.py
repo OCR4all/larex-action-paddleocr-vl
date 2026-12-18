@@ -6,6 +6,7 @@ from lxml import etree
 
 from larex_action.page_xml import (
     LayoutRegion,
+    Line,
     PageImage,
     baseline,
     box_outline,
@@ -99,11 +100,24 @@ def test_no_reading_order_without_ordered_regions():
 
 def test_lines_get_ids_coords_and_baselines():
     line = ((12, 12), (48, 12), (48, 20), (12, 20))
-    tree = build(LayoutRegion('text', SQUARE, True, (line, SQUARE)))
+    tree = build(LayoutRegion('text', SQUARE, True, (Line(line), Line(SQUARE))))
     lines = find(tree, '//pc:TextRegion/pc:TextLine')
     assert [element.get('id') for element in lines] == ['r0001l001', 'r0001l002']
     assert find(tree, '//pc:TextLine[@id="r0001l001"]/pc:Coords/@points') == ['12,12 48,12 48,20 12,20']
     assert find(tree, '//pc:TextLine[@id="r0001l001"]/pc:Baseline/@points') == ['12,20 48,20']
+
+
+def test_detection_scores_become_coords_confidence():
+    line = ((12, 12), (48, 12), (48, 20), (12, 20))
+    [region] = regions(box('text', score=np.float32(0.87654)))
+    tree = build(LayoutRegion('text', SQUARE, True, (Line(line, 0.5), Line(SQUARE)), conf=region.conf))
+    assert find(tree, '//pc:TextRegion/pc:Coords/@conf') == ['0.8765']
+    assert find(tree, '//pc:TextLine/pc:Coords/@conf') == ['0.5000']
+    assert not find(tree, '//pc:TextLine[@id="r0001l002"]/pc:Coords/@conf')
+
+
+def test_regions_without_score_have_no_confidence():
+    assert not find(build(*regions(box('text'))), '//@conf')
 
 
 def test_baseline_of_a_polygon_is_its_bottom_edge():
@@ -114,7 +128,8 @@ def test_lines_are_ordered_top_to_bottom():
     lower = ((0, 30), (10, 30), (10, 40), (0, 40))
     upper = ((5, 0), (10, 0), (10, 10), (5, 10))
     left = ((0, 0), (4, 0), (4, 10), (0, 10))
-    assert order_lines([lower, upper, left]) == [left, upper, lower]
+    lines = [Line(lower), Line(upper), Line(left)]
+    assert order_lines(lines) == [lines[2], lines[1], lines[0]]
 
 
 def test_polygon_is_preferred_over_quad_and_bbox():

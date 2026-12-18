@@ -41,12 +41,14 @@ def test_overlapping_cells_keep_the_more_confident_one():
         [CellBox(0, 0, 50, 20, 0.9), CellBox(50, 0, 100, 20, 0.9), CellBox(0, 0, 100, 20, 0.5)], 200, 100
     )
     assert cells(structure) == [(0, 0, 1, 1), (0, 1, 1, 1)]
+    assert [cell.conf for cell in structure.cells] == [0.9, 0.9]
 
 
 def test_uncovered_positions_get_empty_cells():
     structure = table_structure([CellBox(0, 0, 50, 20), CellBox(50, 0, 100, 20), CellBox(0, 20, 50, 40)], 200, 100)
     assert cells(structure) == [(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1)]
     assert structure.cells[-1].outline == ((50, 20), (100, 20), (100, 40), (50, 40))
+    assert [cell.conf for cell in structure.cells] == [1.0, 1.0, 1.0, None]
 
 
 def test_no_cells_means_no_structure():

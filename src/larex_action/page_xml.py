@@ -38,7 +38,6 @@ UNINDEXED = -1
 
 Scope = Literal['PAGE', 'REGION', 'TEXT_LINE']
 Point = tuple[int, int]
-Line = tuple[Point, ...]
 Grid = tuple[tuple[Point, ...], ...]
 
 
@@ -57,6 +56,12 @@ class PageImage:
 
 
 @dataclass(frozen=True)
+class Line:
+    outline: tuple[Point, ...]
+    conf: float | None = None
+
+
+@dataclass(frozen=True)
 class TableCell:
     row: int
     column: int
@@ -64,6 +69,7 @@ class TableCell:
     column_span: int
     outline: tuple[Point, ...]
     lines: tuple[Line, ...] = ()
+    conf: float | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,7 @@ class LayoutRegion:
     lines: tuple[Line, ...] = ()
     cells: tuple[TableCell, ...] = ()
     grid: Grid = ()
+    conf: float | None = None
 
 
 PARAGRAPH = RegionKind('TextRegion', 'paragraph')
@@ -152,7 +159,7 @@ def layout_page_xml(regions: Sequence[LayoutRegion], image: PageImage, creator: 
         if region.grid:
             element.set('rows', str(len(region.grid) - 1))
             element.set('columns', str(len(region.grid[0]) - 1))
-        etree.SubElement(element, tag('Coords'), points=format_points(region.outline))
+        add_coords(element, region.outline, region.conf)
         add_lines(element, region_id, region.lines)
         for cell_index, cell in enumerate(region.cells):
             add_cell(element, cell_id(region_id, cell_index), cell)
@@ -169,7 +176,7 @@ def cell_id(region_id: str, index: int) -> str:
 
 def add_cell(table: etree._Element, element_id: str, cell: TableCell) -> None:
     element = etree.SubElement(table, tag('TextRegion'), id=element_id)
-    etree.SubElement(element, tag('Coords'), points=format_points(cell.outline))
+    add_coords(element, cell.outline, cell.conf)
     roles = etree.SubElement(element, tag('Roles'))
     etree.SubElement(
         roles,
@@ -185,8 +192,14 @@ def add_cell(table: etree._Element, element_id: str, cell: TableCell) -> None:
 def add_lines(region: etree._Element, region_id: str, lines: Sequence[Line]) -> None:
     for line_index, line in enumerate(lines, start=1):
         text_line = etree.SubElement(region, tag('TextLine'), id=f'{region_id}l{line_index:03d}')
-        etree.SubElement(text_line, tag('Coords'), points=format_points(line))
-        etree.SubElement(text_line, tag('Baseline'), points=format_points(baseline(line)))
+        add_coords(text_line, line.outline, line.conf)
+        etree.SubElement(text_line, tag('Baseline'), points=format_points(baseline(line.outline)))
+
+
+def add_coords(element: etree._Element, outline: Sequence[Point], conf: float | None) -> None:
+    coords = etree.SubElement(element, tag('Coords'), points=format_points(outline))
+    if conf is not None and math.isfinite(conf):
+        coords.set('conf', format_conf(conf))
 
 
 def region_kind(label: str) -> RegionKind:
@@ -200,7 +213,9 @@ def layout_regions(boxes: Sequence[Mapping[str, Any]], width: int, height: int) 
         if outline is None:
             continue
         label = str(box.get('label', ''))
-        regions.append(LayoutRegion(label, tuple(outline), label not in SKIP_ORDER_LABELS))
+        score = box.get('score')
+        conf = float(score) if score is not None else None
+        regions.append(LayoutRegion(label, tuple(outline), label not in SKIP_ORDER_LABELS, conf=conf))
     return regions
 
 
@@ -230,8 +245,8 @@ def baseline(outline: Sequence[Point]) -> list[Point]:
     return [(min(xs), bottom), (max(xs), bottom)]
 
 
-def order_lines(lines: Iterable[Sequence[Point]]) -> list[tuple[Point, ...]]:
-    return sorted((tuple(line) for line in lines), key=lambda line: (sum(y for _, y in line) / len(line), line[0][0]))
+def order_lines(lines: Iterable[Line]) -> list[Line]:
+    return sorted(lines, key=lambda line: (sum(y for _, y in line.outline) / len(line.outline), line.outline[0][0]))
 
 
 def new_document(image: PageImage, creator: str) -> tuple[etree._Element, etree._Element]:
@@ -340,13 +355,13 @@ def line_points(line: etree._Element) -> list[tuple[float, float]]:
     return parse_points(coords.get('points') if coords is not None else None)
 
 
-def set_line_text(line: etree._Element, text: str, index: int) -> None:
+def set_line_text(line: etree._Element, text: str, index: int, conf: float | None = None) -> None:
     remove_text(line, index)
     for element in line.iter():
         if element is not line and local_name(element) in {'Word', 'Glyph'}:
             remove_text(element, index)
     if text:
-        set_text(line, text, index)
+        set_text(line, text, index, conf)
 
 
 def update_region_text(region: etree._Element, index: int) -> None:
@@ -370,11 +385,13 @@ def remove_text(element: etree._Element, index: int) -> None:
             element.remove(equiv)
 
 
-def set_text(element: etree._Element, text: str, index: int) -> None:
+def set_text(element: etree._Element, text: str, index: int, conf: float | None = None) -> None:
     namespace = etree.QName(element).namespace
     equiv = etree.Element(f'{{{namespace}}}TextEquiv' if namespace else 'TextEquiv')
     if index >= 0:
         equiv.set('index', str(index))
+    if conf is not None and math.isfinite(conf):
+        equiv.set('conf', format_conf(conf))
     unicode = etree.SubElement(equiv, f'{{{namespace}}}Unicode' if namespace else 'Unicode')
     unicode.text = text
     successors = TEXT_EQUIV_SUCCESSORS.get(local_name(element), set())
@@ -387,6 +404,10 @@ def set_text(element: etree._Element, text: str, index: int) -> None:
         len(element),
     )
     element.insert(position, equiv)
+
+
+def format_conf(conf: float) -> str:
+    return f'{min(max(float(conf), 0.0), 1.0):.4f}'
 
 
 def text_equivs(element: etree._Element) -> list[etree._Element]:

@@ -3,11 +3,14 @@ import logging
 from dataclasses import dataclass
 from importlib.metadata import version
 from multiprocessing.connection import Connection
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .config import PipelineVersion, VlBackend, env
 from .models import RecognitionModel, vl_model
 from .page_xml import Scope
+
+if TYPE_CHECKING:
+    from .engine import Recognition
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG if env.ACTION_DEBUG else logging.INFO)
@@ -109,7 +112,7 @@ class VlRecognizer:
         self.pipeline = pipeline
 
     def __call__(self, crops):
-        from .engine import result_text
+        from .engine import Recognition, result_text
 
         results = self.pipeline.predict(
             crops,
@@ -119,7 +122,7 @@ class VlRecognizer:
             prompt_label='ocr',
             max_new_tokens=LINE_MAX_NEW_TOKENS,
         )
-        return [result_text(result) for result in results]
+        return [Recognition(result_text(result)) for result in results]
 
 
 class PpocrRecognizer:
@@ -138,7 +141,15 @@ class PpocrRecognizer:
         from .engine import as_dict
 
         results = self.predictor.predict(crops, batch_size=self.batch_size)
-        return [' '.join(str(as_dict(result).get('rec_text') or '').split()) for result in results]
+        return [recognition(as_dict(result)) for result in results]
+
+
+def recognition(result) -> 'Recognition':
+    from .engine import Recognition
+
+    text = ' '.join(str(result.get('rec_text') or '').split())
+    score = result.get('rec_score')
+    return Recognition(text, float(score) if score is not None else None)
 
 
 class TableCells:

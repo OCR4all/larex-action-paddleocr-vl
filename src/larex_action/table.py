@@ -34,7 +34,7 @@ def table_structure(boxes: Sequence[CellBox], width: int, height: int) -> TableS
         return None
 
     taken: set[tuple[int, int]] = set()
-    spans: list[tuple[int, int, int, int]] = []
+    spans: list[tuple[int, int, int, int, float | None]] = []
     corners: dict[tuple[int, int], list[tuple[float, float]]] = {}
     for box in sorted(boxes, key=lambda box: -box.score):
         first_column, last_column = nearest(columns, box.left), nearest(columns, box.right)
@@ -45,14 +45,14 @@ def table_structure(boxes: Sequence[CellBox], width: int, height: int) -> TableS
         if slots & taken:
             continue
         taken |= slots
-        spans.append((first_row, first_column, last_row, last_column))
+        spans.append((first_row, first_column, last_row, last_column, box.score))
         for row, y in ((first_row, box.top), (last_row, box.bottom)):
             for column, x in ((first_column, box.left), (last_column, box.right)):
                 corners.setdefault((row, column), []).append((x, y))
     for row in range(len(rows) - 1):
         for column in range(len(columns) - 1):
             if (row, column) not in taken:
-                spans.append((row, column, row + 1, column + 1))
+                spans.append((row, column, row + 1, column + 1, None))
 
     grid = tuple(
         tuple(
@@ -61,11 +61,18 @@ def table_structure(boxes: Sequence[CellBox], width: int, height: int) -> TableS
         for row, y in enumerate(rows)
     )
     cells = []
-    for first_row, first_column, last_row, last_column in sorted(spans):
+    for first_row, first_column, last_row, last_column, conf in sorted(spans, key=lambda span: span[:4]):
         outline = clean_outline(span_outline(grid, first_row, first_column, last_row, last_column), width, height)
         if outline is not None:
             cells.append(
-                TableCell(first_row, first_column, last_row - first_row, last_column - first_column, tuple(outline))
+                TableCell(
+                    first_row,
+                    first_column,
+                    last_row - first_row,
+                    last_column - first_column,
+                    tuple(outline),
+                    conf=conf,
+                )
             )
     outline = clean_outline(span_outline(grid, 0, 0, len(rows) - 1, len(columns) - 1), width, height)
     if not cells or outline is None:

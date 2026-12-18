@@ -36,10 +36,16 @@ class Detector(Protocol):
     def predict(self, input: Any, **kwargs: Any) -> list[Any]: ...
 
 
+@dataclass(frozen=True)
+class Recognition:
+    text: str
+    conf: float | None = None
+
+
 LayoutModel = Callable[..., Iterable[Any]]
 OverlapFilter = Callable[[dict[str, Any], str], dict[str, Any]]
 TableCellDetector = Callable[[list[np.ndarray]], list[list[Mapping[str, Any]]]]
-LineRecognizer = Callable[[list[np.ndarray]], list[str]]
+LineRecognizer = Callable[[list[np.ndarray]], list[Recognition]]
 
 
 @dataclass(frozen=True)
@@ -95,7 +101,7 @@ def with_lines(detector: Detector, image: np.ndarray, regions: Sequence[LayoutRe
     result = list(regions)
     for index, lines in zip(text_indices, detected, strict=True):
         if lines is not None:
-            result[index] = replace(regions[index], lines=tuple(lines) or (regions[index].outline,))
+            result[index] = replace(regions[index], lines=tuple(lines) or (Line(regions[index].outline),))
     return result
 
 
@@ -152,12 +158,18 @@ def detect_lines(detector: Detector, image: np.ndarray, outlines: Sequence[Seque
     result: list[list[Line] | None] = [None] * len(outlines)
     for index, detection in zip(valid, detected, strict=True):
         crop = crops[index]
+        detection = as_dict(detection)
+        polygons = list(detection.get('dt_polys', []))
+        scores = detection.get('dt_scores')
+        scores = [float(score) for score in scores] if scores is not None else [None] * len(polygons)
+        if len(scores) != len(polygons):
+            raise RuntimeError(f'The line detector returned {len(scores)} scores for {len(polygons)} lines.')
         lines = []
-        for polygon in as_dict(detection).get('dt_polys', []):
+        for polygon, score in zip(polygons, scores, strict=True):
             points = np.asarray(polygon, dtype=float).reshape(-1, 2) + (crop.left, crop.top)
             outline = clean_outline(points, width, height)
             if outline is not None:
-                lines.append(outline)
+                lines.append(Line(tuple(outline), score))
         result[index] = order_lines(lines)
     return result
 
@@ -187,11 +199,11 @@ def recognize_lines(
         recognized.append(line)
 
     if crops:
-        texts = recognizer(crops)
-        if len(texts) != len(crops):
-            raise RuntimeError(f'The recognizer returned {len(texts)} results for {len(crops)} text lines.')
-        for line, text in zip(recognized, texts, strict=True):
-            set_line_text(line, text, text_index)
+        results = recognizer(crops)
+        if len(results) != len(crops):
+            raise RuntimeError(f'The recognizer returned {len(results)} results for {len(crops)} text lines.')
+        for line, result in zip(recognized, results, strict=True):
+            set_line_text(line, result.text, text_index, result.conf)
 
     regions = {id(region): region for line in lines if (region := parent_text_region(line)) is not None}
     for region in regions.values():

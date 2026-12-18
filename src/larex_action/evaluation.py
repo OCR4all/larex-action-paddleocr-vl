@@ -50,7 +50,7 @@ def main() -> None:
         value=model_name, label=model_name, kind='ppocr', model_name=model_name, model_dir=Path(model_dir)
     )
     recognizer = PpocrRecognizer(model, device or None, int(batch_size))
-    predictions = recognizer(images)
+    predictions = [result.text for result in recognizer(images)]
     print(json.dumps(asdict(scores(predictions, [text for _, text in entries]))))
 
 

@@ -18,14 +18,16 @@ Layout mode runs three models:
 2. A PP-OCR text detection model finds the text lines inside each text region. Each line gets a baseline along the bottom edge of its box. A text region without detected lines gets one line covering the region.
 3. The PaddleOCR-VL recognition model reads every line. The `native` backend reads one line after another; a vLLM server reads all lines of a page at once.
 
-Recognized text is written to the `TextEquiv` with the index set by `textIndex`. It replaces only the text at that index: text at other indices, such as ground truth at index 0, is kept, and words and glyphs lose only their text at that index. The text of the enclosing region at that index is rebuilt from its lines. Each line may generate at most 256 tokens, which stops runaway repetitions early.
+The layout model's region scores and the line detector's line scores go into `Coords/@conf`. A line that only covers a region without detected lines has none.
+
+Recognized text is written to the `TextEquiv` with the index set by `textIndex`. It replaces only the text at that index: text at other indices, such as ground truth at index 0, is kept, and words and glyphs lose only their text at that index. A PP-OCRv6 recognizer's line score goes into the line's `TextEquiv/@conf`; PaddleOCR-VL gives no score, so its lines and all region texts have none. The text of the enclosing region at that index is rebuilt from its lines. Each line may generate at most 256 tokens, which stops runaway repetitions early.
 
 Tables get their structure from two more models, loaded only for pages with a table:
 
 1. PP-LCNet tells ruled from unruled tables.
 2. The matching RT-DETR table cell detector finds the cells.
 
-Rows, columns and spans follow from the cell edges, and positions no cell covers get empty cells. Each cell becomes a `TextRegion` with a `TableCellRole`, and the table gets a `Grid`, `rows` and `columns`, so the LAREX table editor works on it directly. Text lines are detected in every cell and recognized like any other line; cells without detected lines stay empty. In the reading order, the table's cells follow row by row.
+Rows, columns and spans follow from the cell edges, and positions no cell covers get empty cells. Each cell becomes a `TextRegion` with a `TableCellRole`, and the table gets a `Grid`, `rows` and `columns`, so the LAREX table editor works on it directly. Text lines are detected in every cell and recognized like any other line; cells without detected lines stay empty. A cell's `Coords/@conf` is the score of its detected cell; cells filling uncovered positions have none. In the reading order, the table's cells follow row by row.
 
 Regions are mapped from the PaddleOCR layout labels:
 

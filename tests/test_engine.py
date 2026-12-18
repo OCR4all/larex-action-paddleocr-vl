@@ -6,12 +6,13 @@ from conftest import NAMESPACES, valid_tree
 
 from larex_action.engine import (
     Models,
+    Recognition,
     analyse_layout,
     crop_polygon,
     decode_image,
     recognize_lines,
 )
-from larex_action.worker import LINE_MAX_NEW_TOKENS, VlRecognizer
+from larex_action.worker import LINE_MAX_NEW_TOKENS, VlRecognizer, recognition
 
 
 class FakeResult:
@@ -59,13 +60,18 @@ class FakeLayout:
 
 
 class FakeDetector:
-    def __init__(self, polys):
+    def __init__(self, polys, scores=None):
         self.polys = polys
+        self.scores = scores
         self.inputs = []
 
     def predict(self, crops):
         self.inputs.append(crops)
-        return [{'dt_polys': np.asarray(polys).reshape(-1, 4, 2)} for polys in self.polys[: len(crops)]]
+        results = [{'dt_polys': np.asarray(polys).reshape(-1, 4, 2)} for polys in self.polys[: len(crops)]]
+        if self.scores is not None:
+            for result, scores in zip(results, self.scores, strict=False):
+                result['dt_scores'] = scores
+        return results
 
 
 def keep_boxes(result, shape_mode):
@@ -171,6 +177,27 @@ def test_recognize_lines_writes_line_and_region_text(lines_xml):
     assert crops[0].shape == (41, 361, 3)
 
 
+def test_recognize_lines_writes_confidence(lines_xml):
+    def recognizer(crops):
+        return [Recognition('first', 0.98765), Recognition('second', 1.2), Recognition('third')]
+
+    tree = valid_tree(recognize_lines(recognizer, image(400, 200), lines_xml, 'PAGE', (), 1))
+    assert find(tree, '//pc:TextLine/pc:TextEquiv[@index="1"]/@conf') == ['0.9877', '1.0000']
+    assert not find(tree, '//pc:TextLine[@id="r2l1"]/pc:TextEquiv/@conf')
+    assert not find(tree, '//pc:TextRegion/pc:TextEquiv/@conf')
+
+
+def test_vl_recognition_has_no_confidence(lines_xml):
+    pipeline = FakePipeline([[{'block_content': 'line'}]] * 3)
+    tree = valid_tree(recognize_lines(VlRecognizer(pipeline), image(400, 200), lines_xml, 'PAGE', (), 1))
+    assert not find(tree, '//pc:TextEquiv/@conf')
+
+
+def test_ppocr_result_keeps_score():
+    assert recognition({'rec_text': ' a  b ', 'rec_score': np.float32(0.5)}) == Recognition('a b', 0.5)
+    assert recognition({'rec_text': None}) == Recognition('', None)
+
+
 def test_recognize_only_selected_lines(lines_xml):
     pipeline = FakePipeline([[{'block_content': 'heading'}]])
     tree = valid_tree(recognize_lines(VlRecognizer(pipeline), image(), lines_xml, 'TEXT_LINE', ['r2l1'], 3))
@@ -206,6 +233,31 @@ def test_crop_scales_page_coordinates():
 @pytest.mark.parametrize('points', [[], [(1, 1), (5, 5)], [(500, 500), (600, 500), (600, 600)]])
 def test_crop_rejects_unusable_polygons(points):
     assert crop_polygon(image(), points, (1.0, 1.0)) is None
+
+
+def test_layout_writes_detection_scores_to_coords():
+    page_models = Models(
+        None,
+        FakeLayout([{'label': 'text', 'coordinate': [10, 20, 190, 60], 'score': 0.75}]),
+        FakeDetector([[[[0, 2], [180, 2], [180, 18], [0, 18]]]], [[np.float32(0.625)]]),
+        keep_boxes,
+        FakeTableCells(()),
+    )
+    tree = valid_tree(analyse_layout(page_models, image(), 'page.png', 0.3, 1, 'creator', recognize=False))
+    assert find(tree, '//pc:TextRegion/pc:Coords/@conf') == ['0.7500']
+    assert find(tree, '//pc:TextLine/pc:Coords/@conf') == ['0.6250']
+
+
+def test_line_detector_scores_must_match_lines():
+    page_models = Models(
+        None,
+        FakeLayout([layout_box('text', [10, 20, 190, 60])]),
+        FakeDetector([[[[0, 2], [180, 2], [180, 18], [0, 18]]]], [[]]),
+        keep_boxes,
+        FakeTableCells(()),
+    )
+    with pytest.raises(RuntimeError, match='0 scores for 1 lines'):
+        analyse_layout(page_models, image(), 'page.png', 0.3, 1, 'creator', recognize=False)
 
 
 def test_regions_mode_skips_recognition():
@@ -247,6 +299,7 @@ def test_tables_get_cells_grid_lines_and_text():
         ('1', '1', '1'),
     ]
     assert find(table, 'pc:TextRegion/@id') == ['r0002c001', 'r0002c002', 'r0002c003']
+    assert find(table, 'pc:TextRegion/pc:Coords/@conf') == ['0.9000', '0.9000', '0.9000']
     assert find(table, 'pc:TextRegion/pc:TextLine/@id') == ['r0002c001l001', 'r0002c003l001']
     assert find(table, 'pc:TextRegion/pc:TextEquiv[@index="1"]/pc:Unicode/text()') == ['Name', 'Müller']
     group = find(tree, '//pc:ReadingOrder/pc:OrderedGroup/pc:OrderedGroupIndexed')[0]
