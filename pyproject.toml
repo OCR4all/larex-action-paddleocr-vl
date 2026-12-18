@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "larex-action-paddleocr-vl"
-version = "0.1.0"
+version = "0.2.0"
 description = "PaddleOCR-VL layout analysis and text recognition Action for LAREX"
 readme = "README.md"
 authors = [
